@@ -183,10 +183,65 @@ type CreatedPrRecord = {
   terms: string;
 };
 
+type PurchaseTypeProjectRecord = {
+  id: string;
+  name: string;
+  code: string;
+  description: string;
+  startDate: string;
+  endDate: string;
+  fundingType: "Donor" | "Grant" | "Internal";
+  budgetAmount: string;
+  currency: string;
+  projectType: string;
+  departmentProgram: string;
+  requiresStrictDocumentation: boolean;
+  requiresApprovalControl: boolean;
+};
+type PurchaseTypeProjectItemRow = {
+  id: string;
+  name: string;
+  partNumber: string;
+  itemDescription: string;
+  quantity: string;
+  unitPrice: string;
+  totalPrice: string;
+  category: string;
+  type: "Goods" | "Service";
+  estimatedCost: string;
+  notes: string;
+};
+type PurchaseTypeStandardCategoryRecord = {
+  id: string;
+  name: string;
+  description: string;
+  department: string;
+  budgetType: "Operational" | "Departmental";
+  budgetLimit: string;
+  recurringPurchase: boolean;
+  contractBased: boolean;
+  isActive: boolean;
+};
+type PurchaseTypeStandardItemRow = {
+  id: string;
+  name: string;
+  partNumber: string;
+  itemDescription: string;
+  quantity: string;
+  unitPrice: string;
+  totalPrice: string;
+  category: "IT" | "Office" | "Facility" | "Service";
+  type: "Goods" | "Service";
+  estimatedCost: string;
+  frequency: "One-time" | "Monthly" | "Annual";
+  notes: string;
+};
+
 type PrBomRow = {
   id: string;
   no: string;
   partNumber: string;
+  category: string;
   itemDescription: string;
   quantity: string;
   unitPrice: string;
@@ -211,6 +266,7 @@ function createEmptyBomRow(): PrBomRow {
     id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
     no: "",
     partNumber: "",
+    category: "",
     itemDescription: "",
     quantity: "",
     unitPrice: "",
@@ -307,8 +363,22 @@ const PR_PROJECT_BILLS: Record<string, { boq: ProjectBillDocument[]; bom: Projec
   },
 };
 
-function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; onSubmit: (record: CreatedPrRecord) => void }) {
-  const [kind, setKind] = useState<PrRequisitionKind | "">("");
+function PurchaseRequisitionForm({
+  onClose,
+  onSubmit,
+  linkedProjects,
+  linkedProjectItemsById,
+  standardCategories,
+  standardItemsById,
+}: {
+  onClose: () => void;
+  onSubmit: (record: CreatedPrRecord) => void;
+  linkedProjects: Array<Pick<PurchaseTypeProjectRecord, "id" | "name" | "code">>;
+  linkedProjectItemsById: Record<string, PurchaseTypeProjectItemRow[]>;
+  standardCategories: PurchaseTypeStandardCategoryRecord[];
+  standardItemsById: Record<string, PurchaseTypeStandardItemRow[]>;
+}) {
+  const [kind, setKind] = useState<PrRequisitionKind>("project");
   const [prType, setPrType] = useState<"Product" | "Service" | "Training">("Product");
   const [linkedProject, setLinkedProject] = useState("");
   const [department, setDepartment] = useState("");
@@ -330,6 +400,15 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
     category: "",
     unitOfMeasure: "",
   });
+  const deptLabelByKey: Record<string, string> = {
+    ops: "Operations",
+    log: "Logistics",
+    mro: "MRO",
+    it: "IT Department",
+    finance: "Finance",
+    hr: "HR Department",
+  };
+  const normalizeText = useCallback((value: string) => value.trim().toLowerCase(), []);
 
   const allOperationalBills = useMemo(() => {
     return Object.values(PR_PROJECT_BILLS).flatMap((group) => [...group.boq, ...group.bom]);
@@ -347,6 +426,101 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
       materialSourceType === "Bill of Quantities" ? doc.id.startsWith("boq") : doc.id.startsWith("bom")
     );
   }, [allOperationalBills, materialSourceType]);
+
+  useEffect(() => {
+    if (!linkedProject) return;
+    const stillExists = linkedProjects.some((project) => project.id === linkedProject);
+    if (!stillExists) {
+      setLinkedProject("");
+      setSelectedBillId("");
+    }
+  }, [linkedProject, linkedProjects]);
+  useEffect(() => {
+    if (kind !== "project") return;
+    if (!linkedProject) {
+      setBomRows([createEmptyBomRow()]);
+      return;
+    }
+    const sourceRows = linkedProjectItemsById[linkedProject] ?? [];
+    if (sourceRows.length === 0) {
+      setBomRows([createEmptyBomRow()]);
+      return;
+    }
+    setBomRows(
+      sourceRows.map((row, idx) => {
+        const quantity = row.quantity || "";
+        const unitPrice = row.unitPrice || "";
+        const computedTotal =
+          row.totalPrice ||
+          (() => {
+            const q = Number(quantity);
+            const p = Number(unitPrice);
+            if (!Number.isFinite(q) || !Number.isFinite(p)) return "";
+            return String(q * p);
+          })();
+        return {
+          id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+          no: String(idx + 1),
+          partNumber: row.partNumber || "",
+          category: row.category || "",
+          itemDescription: row.itemDescription || row.name || "",
+          quantity,
+          unitPrice,
+          totalPrice: computedTotal,
+        } satisfies PrBomRow;
+      }),
+    );
+  }, [kind, linkedProject, linkedProjectItemsById]);
+  const operationalBomOptions = useMemo(() => {
+    if (kind !== "operational" || !department) return [];
+    const targetDeptKey = normalizeText(department);
+    const targetDeptLabel = normalizeText(deptLabelByKey[department] ?? department);
+    return standardCategories.filter((category) => {
+      const candidate = normalizeText(category.department);
+      if (candidate !== targetDeptKey && candidate !== targetDeptLabel) return false;
+      const rows = standardItemsById[category.id] ?? [];
+      if (rows.length === 0) return false;
+      const typedRows = rows.filter((item) => (prType === "Product" ? item.type === "Goods" : item.type === "Service"));
+      return typedRows.length > 0;
+    });
+  }, [department, deptLabelByKey, kind, normalizeText, prType, standardCategories, standardItemsById]);
+
+  useEffect(() => {
+    if (kind !== "operational") return;
+    setSelectedBillId("");
+    setBomRows([createEmptyBomRow()]);
+  }, [department, kind, prType]);
+
+  useEffect(() => {
+    if (kind !== "operational") return;
+    if (!selectedBillId) return;
+    const rows = standardItemsById[selectedBillId] ?? [];
+    const typedRows = rows.filter((item) => (prType === "Product" ? item.type === "Goods" : item.type === "Service"));
+    const sourceRows = typedRows.length > 0 ? typedRows : rows;
+    if (sourceRows.length === 0) {
+      setBomRows([createEmptyBomRow()]);
+      return;
+    }
+    setBomRows(
+      sourceRows.map((row, idx) => ({
+        id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+        no: String(idx + 1),
+        partNumber: row.partNumber || "",
+        category: row.category || "",
+        itemDescription: row.itemDescription || row.name || "",
+        quantity: row.quantity || "",
+        unitPrice: row.unitPrice || "",
+        totalPrice:
+          row.totalPrice ||
+          (() => {
+            const q = Number(row.quantity || "");
+            const p = Number(row.unitPrice || "");
+            if (!Number.isFinite(q) || !Number.isFinite(p)) return "";
+            return String(q * p);
+          })(),
+      })),
+    );
+  }, [kind, prType, selectedBillId, standardItemsById]);
 
   const systemItemOptions = useMemo(() => {
     const fromBills = Object.values(PR_PROJECT_BILLS)
@@ -383,6 +557,7 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
         id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
         no: String(index + 1),
         partNumber: "",
+          category: "",
         itemDescription: line.itemName,
         quantity: line.quantity,
         unitPrice: "",
@@ -406,26 +581,34 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
       const header = lines[0].split(",").map((cell) => cell.trim().toLowerCase());
       const indexOf = (...names: string[]) => header.findIndex((h) => names.some((n) => h === n || h.includes(n)));
       const noIdx = indexOf("no", "number", "line no");
-      const partIdx = indexOf("part number", "item part number", "part");
-      const descIdx = indexOf("item description", "description", "item / service name", "item name", "item", "name");
+      const itemCodeIdx = indexOf("item code", "item part number", "part number", "part", "code");
+      const itemNameIdx = indexOf("item name", "name", "item / service name");
+      const descIdx = indexOf("item description", "description");
+      const categoryIdx = indexOf("category", "item category");
       const qtyIdx = indexOf("quantity", "qty");
       const unitPriceIdx = indexOf("unit price", "unit cost", "price");
       const totalPriceIdx = indexOf("total price", "total cost", "amount", "estimated cost");
-      const hasHeaderMapping = [noIdx, partIdx, descIdx, qtyIdx, unitPriceIdx, totalPriceIdx].some((i) => i >= 0);
+      const hasHeaderMapping = [itemCodeIdx, itemNameIdx, descIdx, categoryIdx, qtyIdx].some((i) => i >= 0);
 
       const rows = lines.slice(1).map((line) => {
         const cols = line.split(",").map((cell) => cell.trim());
         const fallback = (idx: number, backup: number) => (idx >= 0 ? cols[idx] ?? "" : cols[backup] ?? "");
+        const parsedPartNumber = hasHeaderMapping ? fallback(itemCodeIdx, 1) : (cols[1] ?? "");
+        const parsedItemName = hasHeaderMapping ? fallback(itemNameIdx, 2) : (cols[2] ?? "");
+        const parsedItemDescription = hasHeaderMapping ? fallback(descIdx, 3) : (cols[3] ?? "");
+        const parsedCategory = hasHeaderMapping ? fallback(categoryIdx, 4) : (cols[4] ?? "");
+        const parsedQuantity = hasHeaderMapping ? fallback(qtyIdx, 5) : (cols[5] ?? "");
         return {
           id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
-          no: hasHeaderMapping ? fallback(noIdx, 0) : (cols[0] ?? ""),
-          partNumber: hasHeaderMapping ? fallback(partIdx, 1) : (cols[1] ?? ""),
-          itemDescription: hasHeaderMapping ? fallback(descIdx, 2) : (cols[2] ?? ""),
-          quantity: hasHeaderMapping ? fallback(qtyIdx, 3) : (cols[3] ?? ""),
-          unitPrice: hasHeaderMapping ? fallback(unitPriceIdx, 4) : (cols[4] ?? ""),
-          totalPrice: hasHeaderMapping ? fallback(totalPriceIdx, 5) : (cols[5] ?? ""),
+          no: "",
+          partNumber: parsedPartNumber,
+          category: parsedCategory,
+          itemDescription: parsedItemDescription || parsedItemName,
+          quantity: parsedQuantity,
+          unitPrice: "",
+          totalPrice: "",
         } satisfies PrBomRow;
-      }).filter((r) => r.no || r.partNumber || r.itemDescription || r.quantity || r.unitPrice || r.totalPrice);
+      }).filter((r) => r.partNumber || r.itemDescription || r.category || r.quantity).map((r, idx) => ({ ...r, no: String(idx + 1) }));
 
       if (rows.length === 0) {
         throw new Error("No valid BOM items were found in the uploaded file.");
@@ -475,11 +658,11 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
       typeLabel: `${prType} PR`,
       entityLabel:
         kind === "project"
-          ? linkedProject === "proj-a"
-            ? "Construction Project A"
-            : linkedProject === "proj-b"
-              ? "Road Expansion Project"
-              : "Warehouse Setup"
+          ? (() => {
+              const selected = linkedProjects.find((project) => project.id === linkedProject);
+              if (!selected) return "Project";
+              return `${selected.name} (${selected.code})`;
+            })()
           : department === "ops"
             ? "Operations"
             : department === "it"
@@ -506,7 +689,7 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
     };
     onSubmit(record);
     onClose();
-  }, [kind, prType, linkedProject, department, justification, bomRows, onSubmit, onClose]);
+  }, [kind, prType, linkedProject, department, justification, bomRows, onSubmit, onClose, linkedProjects]);
 
   const itemMatchesForQuery = useCallback(
     (query: string) => {
@@ -538,7 +721,12 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
                   type="radio"
                   className="peer sr-only"
                   checked={kind === "project"}
-                  onChange={() => { setKind("project"); setDepartment(""); setSelectedBillId(""); }}
+                  onChange={() => {
+                    setKind("project");
+                    setDepartment("");
+                    setSelectedBillId("");
+                    setOperationalInputMethod("");
+                  }}
                 />
                 <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 transition-colors peer-checked:border-primary peer-checked:text-primary peer-checked:font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
                   Project-Based
@@ -549,7 +737,12 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
                   type="radio"
                   className="peer sr-only"
                   checked={kind === "operational"}
-                  onChange={() => { setKind("operational"); setLinkedProject(""); setSelectedBillId(""); }}
+                  onChange={() => {
+                    setKind("operational");
+                    setLinkedProject("");
+                    setSelectedBillId("");
+                    setBomRows([createEmptyBomRow()]);
+                  }}
                 />
                 <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 transition-colors peer-checked:border-primary peer-checked:text-primary peer-checked:font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
                   Operational
@@ -565,7 +758,12 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
               <div className="space-y-1">
                 <label className="text-xs font-medium">Linked Project</label>
                 <select className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-xs" value={linkedProject} onChange={(e) => { setLinkedProject(e.target.value); setSelectedBillId(""); }}>
-                  <option value="">Select project</option><option value="proj-a">Construction Project A</option><option value="proj-b">Road Expansion Project</option><option value="proj-c">Warehouse Setup</option>
+                  <option value="">{linkedProjects.length > 0 ? "Select project" : "No projects found in Purchase Types"}</option>
+                  {linkedProjects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name} ({project.code})
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="space-y-1">
@@ -575,40 +773,9 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
                 </select>
               </div>
             </div>
-            <div className="space-y-2">
-              <label className="text-xs font-medium">Material Source Type</label>
-            <div className="flex flex-wrap gap-2 text-xs">
-                <label className="cursor-pointer">
-                  <input
-                    type="radio"
-                    className="peer sr-only"
-                    checked={materialSourceType === "Bill of Quantities"}
-                    onChange={() => { setMaterialSourceType("Bill of Quantities"); setSelectedBillId(""); }}
-                  />
-                  <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 transition-colors peer-checked:border-primary peer-checked:text-primary peer-checked:font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
-                    Bill of Quantities (BOQ)
-                  </span>
-                </label>
-                <label className="cursor-pointer">
-                  <input
-                    type="radio"
-                    className="peer sr-only"
-                    checked={materialSourceType === "Bill of Materials"}
-                    onChange={() => { setMaterialSourceType("Bill of Materials"); setSelectedBillId(""); }}
-                  />
-                  <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 transition-colors peer-checked:border-primary peer-checked:text-primary peer-checked:font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
-                    Bill of Materials (BOM)
-                  </span>
-                </label>
-              </div>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium">Select BOQ / BOM</label>
-              <select className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-xs" value={selectedBillId} onChange={(e) => { setSelectedBillId(e.target.value); applyBillToRows(e.target.value, availableProjectBills); }} disabled={!linkedProject}>
-                <option value="">{linkedProject ? "Select source document" : "Select linked project first"}</option>
-                {availableProjectBills.map((doc) => <option key={doc.id} value={doc.id}>{doc.label}</option>)}
-              </select>
-            </div>
+            <p className="rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+              Item rows are auto-populated from the selected project's `Items & Services` entries (including BOQ-uploaded data).
+            </p>
           </div>
         ) : (
           <div className="space-y-4">
@@ -627,31 +794,19 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
               </div>
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Material Input Method</label>
-              <div className="flex flex-wrap gap-2 text-xs">
-                <label className="cursor-pointer">
-                  <input type="radio" className="peer sr-only" checked={operationalInputMethod === "upload"} onChange={() => setOperationalInputMethod("upload")} />
-                  <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 text-center transition-colors peer-checked:border-primary peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
-                    Upload File
-                  </span>
-                </label>
-                <label className="cursor-pointer">
-                  <input type="radio" className="peer sr-only" checked={operationalInputMethod === "manual"} onChange={() => setOperationalInputMethod("manual")} />
-                  <span className="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 text-center transition-colors peer-checked:border-primary peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring/25">
-                    Enter Manually
-                  </span>
-                </label>
-              </div>
+              <label className="text-xs font-medium">Upload PI</label>
+              <Input
+                className="h-9 cursor-pointer text-xs file:mr-2 file:text-xs"
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                disabled={!department}
+                onChange={(e) => void handleUpload(e.target.files?.[0] ?? null)}
+              />
+              {uploadParseError ? <p className="text-xs text-destructive">{uploadParseError}</p> : null}
             </div>
-            {operationalInputMethod === "upload" ? (
-              <div className="space-y-1">
-                <label className="text-xs font-medium">Upload BOQ / BOM File (CSV)</label>
-                <Input className="h-9 cursor-pointer text-xs file:mr-2 file:text-xs" type="file" accept=".csv,.xlsx,.xls" onChange={(e) => void handleUpload(e.target.files?.[0] ?? null)} />
-                {uploadParseError ? (
-                  <p className="text-xs text-destructive">{uploadParseError}</p>
-                ) : null}
-              </div>
-            ) : null}
+            <p className="rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+              Upload PI after selecting department and PR Type to auto-populate item rows.
+            </p>
           </div>
         )}
 
@@ -673,6 +828,7 @@ function PurchaseRequisitionForm({ onClose, onSubmit }: { onClose: () => void; o
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1"><label className="text-xs font-medium text-foreground">No</label><Input className="h-9 text-xs" value={row.no} onChange={(e) => updateBomRow(row.id, { no: e.target.value })} /></div>
                   <div className="space-y-1"><label className="text-xs font-medium text-foreground">Part Number</label><Input className="h-9 text-xs" value={row.partNumber} onChange={(e) => updateBomRow(row.id, { partNumber: e.target.value })} /></div>
+                  <div className="space-y-1"><label className="text-xs font-medium text-foreground">Category</label><Input className="h-9 text-xs" value={row.category} onChange={(e) => updateBomRow(row.id, { category: e.target.value })} /></div>
                   <div className="space-y-1 sm:col-span-2"><label className="text-xs font-medium text-foreground">Item Description</label><Input className="h-9 text-xs" value={row.itemDescription} onChange={(e) => updateBomRow(row.id, { itemDescription: e.target.value })} /></div>
                   <div className="space-y-1"><label className="text-xs font-medium text-foreground">Quantity</label><Input className="h-9 text-xs" value={row.quantity} onChange={(e) => updateBomRow(row.id, { quantity: e.target.value })} /></div>
                   <div className="space-y-1"><label className="text-xs font-medium text-foreground">Unit Price</label><Input className="h-9 text-xs" value={row.unitPrice} onChange={(e) => updateBomRow(row.id, { unitPrice: e.target.value })} /></div>
@@ -2078,6 +2234,10 @@ function CreateDrawer({
   onCreateRfq,
   onCreatePo,
   onCreateMasterData,
+  linkedProjects,
+  linkedProjectItemsById,
+  standardCategories,
+  standardItemsById,
 }: {
   drawerKey: DrawerKey | null;
   onClose: () => void;
@@ -2087,6 +2247,10 @@ function CreateDrawer({
   onCreateRfq: (record: CreatedRfqRecord) => void;
   onCreatePo: (record: CreatedPoRecord) => void;
   onCreateMasterData: (rows: ItemMasterRow[]) => void;
+  linkedProjects: Array<Pick<PurchaseTypeProjectRecord, "id" | "name" | "code">>;
+  linkedProjectItemsById: Record<string, PurchaseTypeProjectItemRow[]>;
+  standardCategories: PurchaseTypeStandardCategoryRecord[];
+  standardItemsById: Record<string, PurchaseTypeStandardItemRow[]>;
 }) {
   if (!drawerKey) return null;
 
@@ -2134,7 +2298,14 @@ function CreateDrawer({
               <X className="h-4 w-4" />
             </Button>
           </div>
-          <PurchaseRequisitionForm onClose={onClose} onSubmit={onCreatePr} />
+          <PurchaseRequisitionForm
+            onClose={onClose}
+            onSubmit={onCreatePr}
+            linkedProjects={linkedProjects}
+            linkedProjectItemsById={linkedProjectItemsById}
+            standardCategories={standardCategories}
+            standardItemsById={standardItemsById}
+          />
         </div>
       </div>
     );
@@ -9813,7 +9984,25 @@ function ModuleSidebar({
   );
 }
 
-function PurchaseTypesModule() {
+function PurchaseTypesModule({
+  projects,
+  setProjects,
+  projectItemsById,
+  setProjectItemsById,
+  standardCategories,
+  setStandardCategories,
+  standardItemsById,
+  setStandardItemsById,
+}: {
+  projects: PurchaseTypeProjectRecord[];
+  setProjects: React.Dispatch<React.SetStateAction<PurchaseTypeProjectRecord[]>>;
+  projectItemsById: Record<string, PurchaseTypeProjectItemRow[]>;
+  setProjectItemsById: React.Dispatch<React.SetStateAction<Record<string, PurchaseTypeProjectItemRow[]>>>;
+  standardCategories: PurchaseTypeStandardCategoryRecord[];
+  setStandardCategories: React.Dispatch<React.SetStateAction<PurchaseTypeStandardCategoryRecord[]>>;
+  standardItemsById: Record<string, PurchaseTypeStandardItemRow[]>;
+  setStandardItemsById: React.Dispatch<React.SetStateAction<Record<string, PurchaseTypeStandardItemRow[]>>>;
+}) {
   type PurchaseTypeView = "landing" | "project" | "standard" | "emergency";
   type ProjectFundingType = "Donor" | "Grant" | "Internal";
   type ProjectStatus = "Active" | "Completed" | "Planned";
@@ -9827,49 +10016,9 @@ function PurchaseTypesModule() {
   type EmergencyStatus = "Open" | "In Progress" | "Resolved";
   type EmergencyItemType = "Goods" | "Service";
   type EmergencyItemCategory = "Repair" | "Equipment" | "Service" | "Logistics";
-  type ProjectRecord = {
-    id: string;
-    name: string;
-    code: string;
-    description: string;
-    startDate: string;
-    endDate: string;
-    fundingType: ProjectFundingType;
-    budgetAmount: string;
-    currency: string;
-    projectType: string;
-    departmentProgram: string;
-    requiresStrictDocumentation: boolean;
-    requiresApprovalControl: boolean;
-  };
-  type ProjectItemRow = {
-    id: string;
-    name: string;
-    category: string;
-    type: ProjectItemType;
-    estimatedCost: string;
-    notes: string;
-  };
-  type StandardCategoryRecord = {
-    id: string;
-    name: string;
-    description: string;
-    department: string;
-    budgetType: StandardBudgetType;
-    budgetLimit: string;
-    recurringPurchase: boolean;
-    contractBased: boolean;
-    isActive: boolean;
-  };
-  type StandardItemRow = {
-    id: string;
-    name: string;
-    category: "IT" | "Office" | "Facility" | "Service";
-    type: StandardItemType;
-    estimatedCost: string;
-    frequency: StandardFrequency;
-    notes: string;
-  };
+  type ProjectItemRow = PurchaseTypeProjectItemRow;
+  type StandardCategoryRecord = PurchaseTypeStandardCategoryRecord;
+  type StandardItemRow = PurchaseTypeStandardItemRow;
   type EmergencyCaseRecord = {
     id: string;
     title: string;
@@ -9889,6 +10038,11 @@ function PurchaseTypesModule() {
   type EmergencyItemRow = {
     id: string;
     name: string;
+    partNumber: string;
+    itemDescription: string;
+    quantity: string;
+    unitPrice: string;
+    totalPrice: string;
     category: EmergencyItemCategory;
     type: EmergencyItemType;
     estimatedCost: string;
@@ -9906,11 +10060,7 @@ function PurchaseTypesModule() {
   const [projectError, setProjectError] = useState<string | null>(null);
   const [standardError, setStandardError] = useState<string | null>(null);
   const [emergencyError, setEmergencyError] = useState<string | null>(null);
-  const [projects, setProjects] = useState<ProjectRecord[]>([]);
-  const [standardCategories, setStandardCategories] = useState<StandardCategoryRecord[]>([]);
   const [emergencyCases, setEmergencyCases] = useState<EmergencyCaseRecord[]>([]);
-  const [projectItemsById, setProjectItemsById] = useState<Record<string, ProjectItemRow[]>>({});
-  const [standardItemsById, setStandardItemsById] = useState<Record<string, StandardItemRow[]>>({});
   const [emergencyItemsById, setEmergencyItemsById] = useState<Record<string, EmergencyItemRow[]>>({});
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [standardItemModalOpen, setStandardItemModalOpen] = useState(false);
@@ -9918,7 +10068,13 @@ function PurchaseTypesModule() {
   const [itemError, setItemError] = useState<string | null>(null);
   const [standardItemError, setStandardItemError] = useState<string | null>(null);
   const [emergencyItemError, setEmergencyItemError] = useState<string | null>(null);
-  const [projectForm, setProjectForm] = useState<ProjectRecord>({
+  const [projectBoqUploadNotice, setProjectBoqUploadNotice] = useState<string | null>(null);
+  const [standardBoqUploadNotice, setStandardBoqUploadNotice] = useState<string | null>(null);
+  const [emergencyBoqUploadNotice, setEmergencyBoqUploadNotice] = useState<string | null>(null);
+  const projectBoqUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const standardBoqUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const emergencyBoqUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [projectForm, setProjectForm] = useState<PurchaseTypeProjectRecord>({
     id: "",
     name: "",
     code: "",
@@ -9936,6 +10092,11 @@ function PurchaseTypesModule() {
   const [itemForm, setItemForm] = useState<ProjectItemRow>({
     id: "",
     name: "",
+    partNumber: "",
+    itemDescription: "",
+    quantity: "",
+    unitPrice: "",
+    totalPrice: "",
     category: "",
     type: "Goods",
     estimatedCost: "",
@@ -9955,6 +10116,11 @@ function PurchaseTypesModule() {
   const [standardItemForm, setStandardItemForm] = useState<StandardItemRow>({
     id: "",
     name: "",
+    partNumber: "",
+    itemDescription: "",
+    quantity: "",
+    unitPrice: "",
+    totalPrice: "",
     category: "Office",
     type: "Goods",
     estimatedCost: "",
@@ -9980,6 +10146,11 @@ function PurchaseTypesModule() {
   const [emergencyItemForm, setEmergencyItemForm] = useState<EmergencyItemRow>({
     id: "",
     name: "",
+    partNumber: "",
+    itemDescription: "",
+    quantity: "",
+    unitPrice: "",
+    totalPrice: "",
     category: "Repair",
     type: "Goods",
     estimatedCost: "",
@@ -10011,8 +10182,100 @@ function PurchaseTypesModule() {
     () => (selectedEmergencyId ? emergencyItemsById[selectedEmergencyId] ?? [] : []),
     [emergencyItemsById, selectedEmergencyId],
   );
+  const boqTemplateFields = useMemo(
+    () => [
+      "No.",
+      "Item Code",
+      "Item Description",
+      "UOM",
+      "Quantity",
+      "GPT Unit Cost",
+      "GPT Total Cost",
+      "Discount (%)",
+      "Discounted Unit Cost",
+      "Discounted Total Cost",
+      "Freight Insurance (%)",
+      "Bank Charges (%)",
+      "Import Tax (%)",
+      "Margin (%)",
+      "Unit Price",
+      "Total Price",
+    ],
+    [],
+  );
+  const normalizeBoqHeader = useCallback((value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, ""), []);
+  const parseBoqNumber = useCallback((value: string | number | undefined) => {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string") {
+      const parsed = Number(value.replace(/[, $%]/g, "").trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+  }, []);
+  const parseBoqUploadRows = useCallback(
+    async (file: File) => {
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: "array" });
+      const firstSheet = workbook.SheetNames[0];
+      if (!firstSheet) throw new Error("The selected file has no sheets.");
+      const sheet = workbook.Sheets[firstSheet];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, string | number>>(sheet, { defval: "" });
+      if (rawRows.length === 0) throw new Error("The selected BOQ file has no item rows.");
 
-  const deriveProjectStatus = useCallback((project: ProjectRecord): ProjectStatus => {
+      const firstRowKeys = Object.keys(rawRows[0] ?? {});
+      const normalizedHeaderSet = new Set(firstRowKeys.map((key) => normalizeBoqHeader(key)));
+      const missingHeaders = boqTemplateFields.filter((field) => !normalizedHeaderSet.has(normalizeBoqHeader(field)));
+      if (missingHeaders.length > 0) {
+        throw new Error(`Template mismatch. Missing: ${missingHeaders.join(", ")}`);
+      }
+
+      const getCell = (row: Record<string, string | number>, target: string) => {
+        const normalizedTarget = normalizeBoqHeader(target);
+        const key = Object.keys(row).find((k) => normalizeBoqHeader(k) === normalizedTarget);
+        return key ? row[key] : "";
+      };
+
+      const mapped = rawRows
+        .map((row) => {
+          const itemDescription = String(getCell(row, "Item Description") ?? "").trim();
+          const partNumber = String(getCell(row, "Item Code") ?? "").trim();
+          const quantityRaw = getCell(row, "Quantity");
+          const unitPriceRaw = getCell(row, "Unit Price") || getCell(row, "Discounted Unit Cost") || getCell(row, "GPT Unit Cost");
+          const totalPriceRaw = getCell(row, "Total Price") || getCell(row, "Discounted Total Cost") || getCell(row, "GPT Total Cost");
+          const quantityNum = parseBoqNumber(quantityRaw);
+          const unitPriceNum = parseBoqNumber(unitPriceRaw);
+          const totalPriceNum = parseBoqNumber(totalPriceRaw) || quantityNum * unitPriceNum;
+          const estimatedCostNum = parseBoqNumber(getCell(row, "GPT Total Cost")) || totalPriceNum;
+          const noValue = String(getCell(row, "No.") ?? "").trim();
+          const discount = String(getCell(row, "Discount (%)") ?? "").trim();
+          const freight = String(getCell(row, "Freight Insurance (%)") ?? "").trim();
+          const bankCharges = String(getCell(row, "Bank Charges (%)") ?? "").trim();
+          const importTax = String(getCell(row, "Import Tax (%)") ?? "").trim();
+          const margin = String(getCell(row, "Margin (%)") ?? "").trim();
+          const uom = String(getCell(row, "UOM") ?? "").trim();
+
+          return {
+            no: noValue,
+            partNumber,
+            itemDescription,
+            quantity: quantityNum > 0 ? String(quantityNum) : "",
+            unitPrice: unitPriceNum > 0 ? String(unitPriceNum) : "",
+            totalPrice: totalPriceNum > 0 ? String(totalPriceNum) : "",
+            estimatedCost: estimatedCostNum > 0 ? String(estimatedCostNum) : "",
+            notes: [uom ? `UOM: ${uom}` : "", discount ? `Discount: ${discount}` : "", freight ? `Freight: ${freight}` : "", bankCharges ? `Bank Charges: ${bankCharges}` : "", importTax ? `Import Tax: ${importTax}` : "", margin ? `Margin: ${margin}` : ""]
+              .filter(Boolean)
+              .join(" | "),
+          };
+        })
+        .filter((row) => row.itemDescription || row.partNumber || row.quantity || row.unitPrice || row.totalPrice);
+
+      if (mapped.length === 0) throw new Error("No valid BOQ item rows were found in the uploaded file.");
+      return mapped;
+    },
+    [boqTemplateFields, normalizeBoqHeader, parseBoqNumber],
+  );
+
+  const deriveProjectStatus = useCallback((project: PurchaseTypeProjectRecord): ProjectStatus => {
     const today = new Date();
     const start = project.startDate ? new Date(project.startDate) : null;
     const end = project.endDate ? new Date(project.endDate) : null;
@@ -10039,6 +10302,12 @@ function PurchaseTypesModule() {
     if (status === "In Progress") return "bg-blue-100 text-blue-700";
     return "bg-slate-200 text-slate-700";
   }, []);
+  const calculateTotalPrice = useCallback((quantity: string, unitPrice: string) => {
+    const qty = Number(quantity);
+    const price = Number(unitPrice);
+    if (!Number.isFinite(qty) || !Number.isFinite(price)) return "";
+    return String(qty * price);
+  }, []);
 
   const resetProjectForm = useCallback(() => {
     setProjectForm({
@@ -10064,7 +10333,7 @@ function PurchaseTypesModule() {
     setProjectMode("create");
   }, [resetProjectForm]);
 
-  const openEditProject = useCallback((project: ProjectRecord) => {
+  const openEditProject = useCallback((project: PurchaseTypeProjectRecord) => {
     setProjectForm(project);
     setProjectError(null);
     setProjectMode("edit");
@@ -10109,6 +10378,11 @@ function PurchaseTypesModule() {
     setItemForm({
       id: "",
       name: "",
+      partNumber: "",
+      itemDescription: "",
+      quantity: "",
+      unitPrice: "",
+      totalPrice: "",
       category: "",
       type: "Goods",
       estimatedCost: "",
@@ -10173,6 +10447,11 @@ function PurchaseTypesModule() {
     setStandardItemForm({
       id: "",
       name: "",
+      partNumber: "",
+      itemDescription: "",
+      quantity: "",
+      unitPrice: "",
+      totalPrice: "",
       category: "Office",
       type: "Goods",
       estimatedCost: "",
@@ -10263,6 +10542,11 @@ function PurchaseTypesModule() {
     setEmergencyItemForm({
       id: "",
       name: "",
+      partNumber: "",
+      itemDescription: "",
+      quantity: "",
+      unitPrice: "",
+      totalPrice: "",
       category: "Repair",
       type: "Goods",
       estimatedCost: "",
@@ -10301,6 +10585,101 @@ function PurchaseTypesModule() {
     }));
     setItemModalOpen(false);
   }, [itemForm, selectedProjectId]);
+  const onUploadProjectBoq = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file || !selectedProjectId) return;
+      try {
+        const mapped = await parseBoqUploadRows(file);
+        const rows: ProjectItemRow[] = mapped.map((row) => ({
+          id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+          name: row.itemDescription || "Item",
+          partNumber: row.partNumber,
+          itemDescription: row.itemDescription,
+          quantity: row.quantity,
+          unitPrice: row.unitPrice,
+          totalPrice: row.totalPrice,
+          category: "",
+          type: "Goods",
+          estimatedCost: row.estimatedCost,
+          notes: row.notes,
+        }));
+        setProjectItemsById((prev) => ({
+          ...prev,
+          [selectedProjectId]: [...(prev[selectedProjectId] ?? []), ...rows],
+        }));
+        setProjectBoqUploadNotice(`BOQ uploaded successfully. Appended ${rows.length} row${rows.length === 1 ? "" : "s"}.`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not read BOQ file.";
+        setProjectBoqUploadNotice(message);
+      } finally {
+        e.target.value = "";
+      }
+    },
+    [parseBoqUploadRows, selectedProjectId],
+  );
+  const onUploadStandardBoq = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file || !selectedStandardId) return;
+      try {
+        const mapped = await parseBoqUploadRows(file);
+        const rows: StandardItemRow[] = mapped.map((row) => ({
+          id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+          name: row.itemDescription || "Item",
+          partNumber: row.partNumber,
+          itemDescription: row.itemDescription,
+          quantity: row.quantity,
+          unitPrice: row.unitPrice,
+          totalPrice: row.totalPrice,
+          category: "Office",
+          type: "Goods",
+          estimatedCost: row.estimatedCost,
+          frequency: "Monthly",
+          notes: row.notes,
+        }));
+        setStandardItemsById((prev) => ({ ...prev, [selectedStandardId]: rows }));
+        setStandardBoqUploadNotice(`BOQ uploaded successfully (${rows.length} row${rows.length === 1 ? "" : "s"}).`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not read BOQ file.";
+        setStandardBoqUploadNotice(message);
+      } finally {
+        e.target.value = "";
+      }
+    },
+    [parseBoqUploadRows, selectedStandardId],
+  );
+  const onUploadEmergencyBoq = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file || !selectedEmergencyId) return;
+      try {
+        const mapped = await parseBoqUploadRows(file);
+        const rows: EmergencyItemRow[] = mapped.map((row) => ({
+          id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+          name: row.itemDescription || "Item",
+          partNumber: row.partNumber,
+          itemDescription: row.itemDescription,
+          quantity: row.quantity,
+          unitPrice: row.unitPrice,
+          totalPrice: row.totalPrice,
+          category: "Equipment",
+          type: "Goods",
+          estimatedCost: row.estimatedCost,
+          urgencyLevel: "High",
+          notes: row.notes,
+        }));
+        setEmergencyItemsById((prev) => ({ ...prev, [selectedEmergencyId]: rows }));
+        setEmergencyBoqUploadNotice(`BOQ uploaded successfully (${rows.length} row${rows.length === 1 ? "" : "s"}).`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not read BOQ file.";
+        setEmergencyBoqUploadNotice(message);
+      } finally {
+        e.target.value = "";
+      }
+    },
+    [parseBoqUploadRows, selectedEmergencyId],
+  );
 
   return (
     <div className="space-y-4">
@@ -10615,19 +10994,41 @@ function PurchaseTypesModule() {
                   <Card className="shadow-none">
                     <CardHeader className="flex flex-row items-center justify-between">
                       <CardTitle>Items & Services</CardTitle>
-                      <Button size="sm" onClick={openAddItem}>
-                        <Plus className="mr-1 h-3.5 w-3.5" />
-                        Add Item / Service
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={projectBoqUploadInputRef}
+                          type="file"
+                          className="hidden"
+                          accept=".xlsx,.xls"
+                          onChange={(e) => void onUploadProjectBoq(e)}
+                        />
+                        <Button type="button" size="sm" variant="outline" onClick={() => projectBoqUploadInputRef.current?.click()}>
+                          BOQ Upload
+                        </Button>
+                        <Button size="sm" onClick={openAddItem}>
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Add Item / Service
+                        </Button>
+                      </div>
                     </CardHeader>
                     <CardContent>
+                      {projectBoqUploadNotice ? (
+                        <p className="mb-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+                          {projectBoqUploadNotice}
+                        </p>
+                      ) : null}
                       <div className="overflow-hidden rounded-md border">
                         <table className="w-full text-left text-xs">
                           <thead className="bg-muted/50">
                             <tr>
+                              <th className="px-3 py-2 font-medium">Part Number</th>
                               <th className="px-3 py-2 font-medium">Item / Service Name</th>
+                              <th className="px-3 py-2 font-medium">Item Description</th>
                               <th className="px-3 py-2 font-medium">Category</th>
                               <th className="px-3 py-2 font-medium">Type</th>
+                              <th className="px-3 py-2 font-medium">Quantity</th>
+                              <th className="px-3 py-2 font-medium">Unit Price</th>
+                              <th className="px-3 py-2 font-medium">Total Price</th>
                               <th className="px-3 py-2 font-medium">Estimated Cost</th>
                               <th className="px-3 py-2 font-medium">Notes</th>
                             </tr>
@@ -10635,16 +11036,21 @@ function PurchaseTypesModule() {
                           <tbody>
                             {selectedProjectItems.length === 0 ? (
                               <tr>
-                                <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
+                                <td className="px-3 py-4 text-muted-foreground" colSpan={10}>
                                   No items/services added.
                                 </td>
                               </tr>
                             ) : (
                               selectedProjectItems.map((row) => (
                                 <tr key={row.id} className="border-t border-border/60">
+                                  <td className="px-3 py-2">{row.partNumber || "-"}</td>
                                   <td className="px-3 py-2">{row.name}</td>
+                                  <td className="px-3 py-2">{row.itemDescription || "-"}</td>
                                   <td className="px-3 py-2">{row.category}</td>
                                   <td className="px-3 py-2">{row.type}</td>
+                                  <td className="px-3 py-2">{row.quantity || "-"}</td>
+                                  <td className="px-3 py-2">{row.unitPrice || "-"}</td>
+                                  <td className="px-3 py-2">{row.totalPrice || "-"}</td>
                                   <td className="px-3 py-2">{row.estimatedCost}</td>
                                   <td className="px-3 py-2">{row.notes || "-"}</td>
                                 </tr>
@@ -10803,19 +11209,41 @@ function PurchaseTypesModule() {
                   <Card className="shadow-none">
                     <CardHeader className="flex flex-row items-center justify-between">
                       <CardTitle>Items & Services</CardTitle>
-                      <Button size="sm" onClick={openAddStandardItem}>
-                        <Plus className="mr-1 h-3.5 w-3.5" />
-                        Add Item / Service
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={standardBoqUploadInputRef}
+                          type="file"
+                          className="hidden"
+                          accept=".xlsx,.xls"
+                          onChange={(e) => void onUploadStandardBoq(e)}
+                        />
+                        <Button type="button" size="sm" variant="outline" onClick={() => standardBoqUploadInputRef.current?.click()}>
+                          PI Upload
+                        </Button>
+                        <Button size="sm" onClick={openAddStandardItem}>
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Add Item / Service
+                        </Button>
+                      </div>
                     </CardHeader>
                     <CardContent>
+                      {standardBoqUploadNotice ? (
+                        <p className="mb-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+                          {standardBoqUploadNotice}
+                        </p>
+                      ) : null}
                       <div className="overflow-hidden rounded-md border">
                         <table className="w-full text-left text-xs">
                           <thead className="bg-muted/50">
                             <tr>
+                              <th className="px-3 py-2 font-medium">Part Number</th>
                               <th className="px-3 py-2 font-medium">Item / Service Name</th>
+                              <th className="px-3 py-2 font-medium">Item Description</th>
                               <th className="px-3 py-2 font-medium">Category</th>
                               <th className="px-3 py-2 font-medium">Type</th>
+                              <th className="px-3 py-2 font-medium">Quantity</th>
+                              <th className="px-3 py-2 font-medium">Unit Price</th>
+                              <th className="px-3 py-2 font-medium">Total Price</th>
                               <th className="px-3 py-2 font-medium">Estimated Cost</th>
                               <th className="px-3 py-2 font-medium">Frequency</th>
                               <th className="px-3 py-2 font-medium">Notes</th>
@@ -10823,13 +11251,18 @@ function PurchaseTypesModule() {
                           </thead>
                           <tbody>
                             {selectedStandardItems.length === 0 ? (
-                              <tr><td className="px-3 py-4 text-muted-foreground" colSpan={6}>No items/services added.</td></tr>
+                              <tr><td className="px-3 py-4 text-muted-foreground" colSpan={11}>No items/services added.</td></tr>
                             ) : (
                               selectedStandardItems.map((row) => (
                                 <tr key={row.id} className="border-t border-border/60">
+                                  <td className="px-3 py-2">{row.partNumber || "-"}</td>
                                   <td className="px-3 py-2">{row.name}</td>
+                                  <td className="px-3 py-2">{row.itemDescription || "-"}</td>
                                   <td className="px-3 py-2">{row.category}</td>
                                   <td className="px-3 py-2">{row.type}</td>
+                                  <td className="px-3 py-2">{row.quantity || "-"}</td>
+                                  <td className="px-3 py-2">{row.unitPrice || "-"}</td>
+                                  <td className="px-3 py-2">{row.totalPrice || "-"}</td>
                                   <td className="px-3 py-2">{row.estimatedCost}</td>
                                   <td className="px-3 py-2">{row.frequency}</td>
                                   <td className="px-3 py-2">{row.notes || "-"}</td>
@@ -10960,19 +11393,41 @@ function PurchaseTypesModule() {
                   <Card className="shadow-none">
                     <CardHeader className="flex flex-row items-center justify-between">
                       <CardTitle>Items & Services</CardTitle>
-                      <Button size="sm" onClick={openAddEmergencyItem}>
-                        <Plus className="mr-1 h-3.5 w-3.5" />
-                        Add Item / Service
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={emergencyBoqUploadInputRef}
+                          type="file"
+                          className="hidden"
+                          accept=".xlsx,.xls"
+                          onChange={(e) => void onUploadEmergencyBoq(e)}
+                        />
+                        <Button type="button" size="sm" variant="outline" onClick={() => emergencyBoqUploadInputRef.current?.click()}>
+                          BOQ Upload
+                        </Button>
+                        <Button size="sm" onClick={openAddEmergencyItem}>
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Add Item / Service
+                        </Button>
+                      </div>
                     </CardHeader>
                     <CardContent>
+                      {emergencyBoqUploadNotice ? (
+                        <p className="mb-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+                          {emergencyBoqUploadNotice}
+                        </p>
+                      ) : null}
                       <div className="overflow-hidden rounded-md border">
                         <table className="w-full text-left text-xs">
                           <thead className="bg-muted/50">
                             <tr>
+                              <th className="px-3 py-2 font-medium">Part Number</th>
                               <th className="px-3 py-2 font-medium">Item / Service Name</th>
+                              <th className="px-3 py-2 font-medium">Item Description</th>
                               <th className="px-3 py-2 font-medium">Category</th>
                               <th className="px-3 py-2 font-medium">Type</th>
+                              <th className="px-3 py-2 font-medium">Quantity</th>
+                              <th className="px-3 py-2 font-medium">Unit Price</th>
+                              <th className="px-3 py-2 font-medium">Total Price</th>
                               <th className="px-3 py-2 font-medium">Estimated Cost</th>
                               <th className="px-3 py-2 font-medium">Urgency Level</th>
                               <th className="px-3 py-2 font-medium">Notes</th>
@@ -10980,13 +11435,18 @@ function PurchaseTypesModule() {
                           </thead>
                           <tbody>
                             {selectedEmergencyItems.length === 0 ? (
-                              <tr><td className="px-3 py-4 text-muted-foreground" colSpan={6}>No items/services added.</td></tr>
+                              <tr><td className="px-3 py-4 text-muted-foreground" colSpan={11}>No items/services added.</td></tr>
                             ) : (
                               selectedEmergencyItems.map((item) => (
                                 <tr key={item.id} className="border-t border-border/60">
+                                  <td className="px-3 py-2">{item.partNumber || "-"}</td>
                                   <td className="px-3 py-2">{item.name}</td>
+                                  <td className="px-3 py-2">{item.itemDescription || "-"}</td>
                                   <td className="px-3 py-2">{item.category}</td>
                                   <td className="px-3 py-2">{item.type}</td>
+                                  <td className="px-3 py-2">{item.quantity || "-"}</td>
+                                  <td className="px-3 py-2">{item.unitPrice || "-"}</td>
+                                  <td className="px-3 py-2">{item.totalPrice || "-"}</td>
                                   <td className="px-3 py-2">{item.estimatedCost}</td>
                                   <td className="px-3 py-2">{item.urgencyLevel}</td>
                                   <td className="px-3 py-2">{item.notes || "-"}</td>
@@ -11025,9 +11485,17 @@ function PurchaseTypesModule() {
               </Button>
             </div>
             <div className="grid gap-3 text-xs sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Part Number</label>
+                <Input className="h-9" value={itemForm.partNumber} onChange={(e) => setItemForm((prev) => ({ ...prev, partNumber: e.target.value }))} />
+              </div>
               <div className="space-y-1 sm:col-span-2">
                 <label className="text-xs font-medium">Item / Service Name</label>
                 <Input className="h-9" value={itemForm.name} onChange={(e) => setItemForm((prev) => ({ ...prev, name: e.target.value }))} />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-medium">Item Description</label>
+                <Input className="h-9" value={itemForm.itemDescription} onChange={(e) => setItemForm((prev) => ({ ...prev, itemDescription: e.target.value }))} />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Category</label>
@@ -11039,6 +11507,36 @@ function PurchaseTypesModule() {
                   <option value="Goods">Goods</option>
                   <option value="Service">Service</option>
                 </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Quantity</label>
+                <Input
+                  className="h-9"
+                  value={itemForm.quantity}
+                  onChange={(e) =>
+                    setItemForm((prev) => {
+                      const quantity = e.target.value;
+                      return { ...prev, quantity, totalPrice: calculateTotalPrice(quantity, prev.unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Unit Price</label>
+                <Input
+                  className="h-9"
+                  value={itemForm.unitPrice}
+                  onChange={(e) =>
+                    setItemForm((prev) => {
+                      const unitPrice = e.target.value;
+                      return { ...prev, unitPrice, totalPrice: calculateTotalPrice(prev.quantity, unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Total Price</label>
+                <Input className="h-9" value={itemForm.totalPrice} readOnly />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Estimated Cost</label>
@@ -11153,9 +11651,17 @@ function PurchaseTypesModule() {
               </Button>
             </div>
             <div className="grid gap-3 text-xs sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Part Number</label>
+                <Input className="h-9" value={standardItemForm.partNumber} onChange={(e) => setStandardItemForm((prev) => ({ ...prev, partNumber: e.target.value }))} />
+              </div>
               <div className="space-y-1 sm:col-span-2">
                 <label className="text-xs font-medium">Item / Service Name</label>
                 <Input className="h-9" value={standardItemForm.name} onChange={(e) => setStandardItemForm((prev) => ({ ...prev, name: e.target.value }))} />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-medium">Item Description</label>
+                <Input className="h-9" value={standardItemForm.itemDescription} onChange={(e) => setStandardItemForm((prev) => ({ ...prev, itemDescription: e.target.value }))} />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Category</label>
@@ -11172,6 +11678,36 @@ function PurchaseTypesModule() {
                   <option value="Goods">Goods</option>
                   <option value="Service">Service</option>
                 </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Quantity</label>
+                <Input
+                  className="h-9"
+                  value={standardItemForm.quantity}
+                  onChange={(e) =>
+                    setStandardItemForm((prev) => {
+                      const quantity = e.target.value;
+                      return { ...prev, quantity, totalPrice: calculateTotalPrice(quantity, prev.unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Unit Price</label>
+                <Input
+                  className="h-9"
+                  value={standardItemForm.unitPrice}
+                  onChange={(e) =>
+                    setStandardItemForm((prev) => {
+                      const unitPrice = e.target.value;
+                      return { ...prev, unitPrice, totalPrice: calculateTotalPrice(prev.quantity, unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Total Price</label>
+                <Input className="h-9" value={standardItemForm.totalPrice} readOnly />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Estimated Cost</label>
@@ -11324,9 +11860,17 @@ function PurchaseTypesModule() {
               </Button>
             </div>
             <div className="grid gap-3 text-xs sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Part Number</label>
+                <Input className="h-9" value={emergencyItemForm.partNumber} onChange={(e) => setEmergencyItemForm((prev) => ({ ...prev, partNumber: e.target.value }))} />
+              </div>
               <div className="space-y-1 sm:col-span-2">
                 <label className="text-xs font-medium">Item / Service Name</label>
                 <Input className="h-9" value={emergencyItemForm.name} onChange={(e) => setEmergencyItemForm((prev) => ({ ...prev, name: e.target.value }))} />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-medium">Item Description</label>
+                <Input className="h-9" value={emergencyItemForm.itemDescription} onChange={(e) => setEmergencyItemForm((prev) => ({ ...prev, itemDescription: e.target.value }))} />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Category</label>
@@ -11343,6 +11887,36 @@ function PurchaseTypesModule() {
                   <option value="Goods">Goods</option>
                   <option value="Service">Service</option>
                 </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Quantity</label>
+                <Input
+                  className="h-9"
+                  value={emergencyItemForm.quantity}
+                  onChange={(e) =>
+                    setEmergencyItemForm((prev) => {
+                      const quantity = e.target.value;
+                      return { ...prev, quantity, totalPrice: calculateTotalPrice(quantity, prev.unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Unit Price</label>
+                <Input
+                  className="h-9"
+                  value={emergencyItemForm.unitPrice}
+                  onChange={(e) =>
+                    setEmergencyItemForm((prev) => {
+                      const unitPrice = e.target.value;
+                      return { ...prev, unitPrice, totalPrice: calculateTotalPrice(prev.quantity, unitPrice) };
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Total Price</label>
+                <Input className="h-9" value={emergencyItemForm.totalPrice} readOnly />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Estimated Cost</label>
@@ -11384,6 +11958,10 @@ export default function Home() {
   const [createdRfqs, setCreatedRfqs] = useState<CreatedRfqRecord[]>([]);
   const [createdPos, setCreatedPos] = useState<CreatedPoRecord[]>([]);
   const [createdMasterDataRows, setCreatedMasterDataRows] = useState<ItemMasterRow[]>([]);
+  const [purchaseTypeProjects, setPurchaseTypeProjects] = useState<PurchaseTypeProjectRecord[]>([]);
+  const [purchaseTypeProjectItemsById, setPurchaseTypeProjectItemsById] = useState<Record<string, PurchaseTypeProjectItemRow[]>>({});
+  const [purchaseTypeStandardCategories, setPurchaseTypeStandardCategories] = useState<PurchaseTypeStandardCategoryRecord[]>([]);
+  const [purchaseTypeStandardItemsById, setPurchaseTypeStandardItemsById] = useState<Record<string, PurchaseTypeStandardItemRow[]>>({});
   const [workflowRules, setWorkflowRules] = useState(DEFAULT_WORKFLOW_RULES);
   const [workflowInstances, setWorkflowInstances] = useState(() => buildInitialDemoInstances(DEFAULT_WORKFLOW_RULES));
 
@@ -11516,7 +12094,18 @@ export default function Home() {
               createdMasterDataRows={createdMasterDataRows}
             />
           )}
-          {activeModule === "Purchase Types" && <PurchaseTypesModule />}
+          {activeModule === "Purchase Types" && (
+            <PurchaseTypesModule
+              projects={purchaseTypeProjects}
+              setProjects={setPurchaseTypeProjects}
+              projectItemsById={purchaseTypeProjectItemsById}
+              setProjectItemsById={setPurchaseTypeProjectItemsById}
+              standardCategories={purchaseTypeStandardCategories}
+              setStandardCategories={setPurchaseTypeStandardCategories}
+              standardItemsById={purchaseTypeStandardItemsById}
+              setStandardItemsById={setPurchaseTypeStandardItemsById}
+            />
+          )}
           {activeModule === "Sourcing" && <SourcingModule />}
           {activeModule === "Inventory" && <InventoryModule />}
           {activeModule === "Budget" && <BudgetModule />}
@@ -11540,6 +12129,10 @@ export default function Home() {
         onCreateRfq={(record) => setCreatedRfqs((prev) => [record, ...prev])}
         onCreatePo={(record) => setCreatedPos((prev) => [record, ...prev])}
         onCreateMasterData={(rows) => setCreatedMasterDataRows((prev) => [...rows, ...prev])}
+        linkedProjects={purchaseTypeProjects}
+        linkedProjectItemsById={purchaseTypeProjectItemsById}
+        standardCategories={purchaseTypeStandardCategories}
+        standardItemsById={purchaseTypeStandardItemsById}
       />
     </div>
   );
