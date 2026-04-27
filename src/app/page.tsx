@@ -13,6 +13,7 @@ import {
   type WorkflowRule,
 } from "@/lib/approval-workflow";
 import {
+  Fragment,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -52,7 +53,7 @@ import {
   ClipboardList,
   CheckSquare,
 } from "lucide-react";
-import { TableActionsMenu } from "@/components/table-action-icon-buttons";
+import { TableActionsMenu, TableDeleteIconButton, TableEditIconButton } from "@/components/table-action-icon-buttons";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8093,7 +8094,7 @@ function SourcingModule() {
                       <tbody className="[&>tr:first-child>td]:pt-3">
                         {spmsVisibleGroups.map((group) => {
                           return (
-                            <>
+                            <Fragment key={group.itemName}>
                               {group.suppliers.map((row, idx) => (
                                 <tr
                                   key={row.id}
@@ -8139,7 +8140,7 @@ function SourcingModule() {
                                   <td className="px-3 py-2 text-muted-foreground">{row.updatedAt}</td>
                                 </tr>
                               ))}
-                            </>
+                            </Fragment>
                           );
                         })}
                       </tbody>
