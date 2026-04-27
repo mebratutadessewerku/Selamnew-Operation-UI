@@ -7,17 +7,17 @@ pipeline {
             steps {
                 script {
                     env.REPO_URL = sh(
-                        script: "grep REPO_URL /home/ubuntu/secrets/operations-ui | cut -d= -f2 | tr -d '\\r'",
+                        script: "grep REPO_URL /home/ubuntu/secrets/.operation-ui | cut -d= -f2 | tr -d '\\r'",
                         returnStdout: true
                     ).trim()
 
                     env.BRANCH_NAME = sh(
-                        script: "grep BRANCH_NAME /home/ubuntu/secrets/operations-ui | cut -d= -f2 | tr -d '\\r'",
+                        script: "grep BRANCH_NAME /home/ubuntu/secrets/.operation-ui | cut -d= -f2 | tr -d '\\r'",
                         returnStdout: true
                     ).trim()
 
                     env.REPO_DIR = sh(
-                        script: "grep REPO_DIR /home/ubuntu/secrets/operations-ui | cut -d= -f2 | tr -d '\\r'",
+                        script: "grep REPO_DIR /home/ubuntu/secrets/.operation-ui | cut -d= -f2 | tr -d '\\r'",
                         returnStdout: true
                     ).trim()
                 }
@@ -58,7 +58,7 @@ pipeline {
             steps {
                 sh """
                     cd $REPO_DIR && npm run build
-                    pm2 delete help-app || true
+                    pm2 delete operation-ui || true
                     PORT=3020 pm2 start npm --name "operation-ui" -- start
                     pm2 save
                 """
