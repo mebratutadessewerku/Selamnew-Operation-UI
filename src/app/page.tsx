@@ -900,8 +900,7 @@ function PurchaseRequisitionForm({
                   setCustomItemOptions((prev) => [...prev, { name: itemName, uom: newItemDraft.unitOfMeasure.trim() }]);
                   if (createItemTargetRowId) {
                     updateBomRow(createItemTargetRowId, {
-                      itemName,
-                      unitOfMeasure: newItemDraft.unitOfMeasure.trim(),
+                      itemDescription: itemName,
                     });
                   }
                   setCreateItemModalOpen(false);
